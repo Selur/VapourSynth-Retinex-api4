@@ -2,23 +2,46 @@
 
 Retinex.dll | 2014 | mawen1250
 
-VapourSynth plugin (API 4, requires VapourSynth R55 or later)
+Plugin for VapourSynth (API 4, requires VapourSynth R55 or later) and AviSynth+ (3.6 or later); one library serves both.
 
-namespace: retinex
+namespace (VapourSynth): retinex
 
 functions: MSRCP, MSRCR
 
 ## Installation
 
-Prebuilt wheels for Windows x64, Linux x86_64 and macOS arm64 are attached to each [GitHub release](../../releases).
-They are meant for the pip-installed `VapourSynth` package:
+Prebuilt wheels and plugin archives for Windows x64, Linux x86_64 and macOS arm64 are attached to each [GitHub release](../../releases).
+The wheels are meant for the pip-installed `VapourSynth` package:
 
 ```
 pip install vapoursynth_retinex-<version>-py3-none-<platform>.whl
 ```
 
 The plugin is installed into `site-packages/vapoursynth/plugins`, which VapourSynth autoloads.
-For other VapourSynth installs (installer, system package), copy the library from the wheel into your plugin folder manually.
+For other VapourSynth installs (installer, system package) and for AviSynth+, copy the library from the
+`Retinex-<version>-<platform>.zip` archive into the plugin folder (or load it with `LoadPlugin`).
+
+## AviSynth+
+
+The functions and arguments are the same as in VapourSynth (see below), with the usual script syntax:
+
+```
+MSRCP(clip, float sigma[]=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls, bool fulld=fulls, float chroma_protect=1.2, int opt=-1)
+MSRCR(clip, float sigma[]=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls=true, bool fulld=fulls, float restore=125, int opt=-1)
+```
+
+- Input: planar 8-16 bit integer Y, YUV444 and RGB (`Y8`-`Y16`, `YV24`/`YUV444P10`-`YUV444P16`, `RGBP8`-`RGBP16`), with or without alpha.
+  The alpha plane is copied unchanged. Packed RGB, YUY2, sub-sampled YUV and float formats are rejected: convert with
+  `ConvertToPlanarRGB()` or `ConvertToYUV444()` first.
+- `sigma` takes an array (`sigma=[25,80,250]`) or a single value (`sigma=40`).
+- The argument list is that of the earlier AviSynth port of this filter, plus `opt`, so scripts written for it keep working.
+- The output is identical to the VapourSynth interface for the same input. The filter is `MT_NICE_FILTER`.
+
+```
+LWLibavVideoSource("video.mkv")
+ConvertToYUV444(bits=16)
+MSRCP(chroma_protect=1.2)
+```
 
 ## About Retinex
 
@@ -182,7 +205,8 @@ i = core.retinex.MSRCR(i)
 
 ## Compilation
 
-Uses the VapourSynth API 4 headers found by pkg-config, else the copy in `include/vapoursynth`.
+Uses the VapourSynth API 4 headers found by pkg-config, else the copy in `include/vapoursynth`; the AviSynth+ headers
+(3.7.5) are bundled in `include/avisynth`.
 
 ```
 meson setup build

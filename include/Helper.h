@@ -29,8 +29,10 @@
 #include <cstring>
 #include <mutex>
 #include <utility>
-#include <VapourSynth4.h>
-#include <VSHelper4.h>
+#include <cstdlib>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -83,12 +85,21 @@ const size_t Alignment = 32;
 template < typename T >
 T * vs_aligned_malloc(size_t size, size_t alignment)
 {
-    return vsh::vsh_aligned_malloc<T>(size, alignment);
+#ifdef _WIN32
+    return static_cast<T *>(_aligned_malloc(size, alignment));
+#else
+    void *p = nullptr;
+    return posix_memalign(&p, alignment, size) == 0 ? static_cast<T *>(p) : nullptr;
+#endif
 }
 
 inline void vs_aligned_free(void * ptr)
 {
-    vsh::vsh_aligned_free(ptr);
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
 }
 
 
@@ -197,62 +208,78 @@ void freebuff(T * buff)
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-const int VSMaxPlaneCount = 3;
+const int MaxPlaneCount = 3;
 
 
-class VSData
+enum class ColorFamily { Gray, RGB, YUV };
+
+
+// Format of the input clip as the host reports it.
+struct ClipFormat
+{
+    ColorFamily family = ColorFamily::Gray;
+    int bits = 8;
+    int bytes = 1;
+    bool integer = true;
+    bool subsampled = false;
+    bool constant = true;
+};
+
+
+// Named access to the filter arguments of either host; num gives the element count, 0 if the argument is not set.
+class Args
+{
+public:
+    virtual ~Args() {}
+    virtual int num(const char *name) const = 0;
+    virtual double f(const char *name, int index = 0) const = 0;
+    virtual int i(const char *name) const = 0;
+    virtual bool b(const char *name) const = 0;
+};
+
+
+class FilterData
 {
 protected:
-    std::string NameSpace = "";
     std::string FunctionName = "";
 
 public:
-    const VSAPI *vsapi = nullptr;
-    VSNode *node = nullptr;
-    const VSVideoInfo *vi = nullptr;
+    ClipFormat format;
 
-    int process[VSMaxPlaneCount];
-
-protected:
-    void setError(VSMap *out, const char *error_msg) const
-    {
-        std::string str = NameSpace + "." + FunctionName + ": " + error_msg;
-        vsapi->mapSetError(out, str.c_str());
-    }
+    // False if the filter leaves the clip unchanged, then the host returns the source frame.
+    bool enabled = true;
 
 public:
-    VSData(const VSAPI *_vsapi = nullptr, std::string _FunctionName = "", std::string _NameSpace = "")
-        : NameSpace(_NameSpace), FunctionName(_FunctionName), vsapi(_vsapi)
-    {
-        for (int i = 0; i < VSMaxPlaneCount; i++)
-            process[i] = 1;
-    }
+    FilterData(std::string _FunctionName = "")
+        : FunctionName(_FunctionName) {}
 
-    virtual ~VSData()
-    {
-        if (node) vsapi->freeNode(node);
-    }
+    virtual ~FilterData() {}
 
-    virtual int arguments_process(const VSMap *in, VSMap *out) = 0;
+    const std::string &name() const { return FunctionName; }
+
+    // Reads and checks the arguments; returns the error message, empty on success.
+    virtual std::string init(const Args &args, const ClipFormat &fmt) = 0;
 };
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-class VSProcess
+// One frame as the host hands it over: R, G, B or Y, U, V planes, all with the same stride (in samples) in src and dst.
+struct FrameIO
 {
-private:
-    const VSData &d;
+    const void *src[MaxPlaneCount] = {};
+    void *dst[MaxPlaneCount] = {};
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+};
 
+
+class FrameProcess
+{
 protected:
-    const VSAPI *vsapi = nullptr;
-
-    const VSFrame *src = nullptr;
-    const VSVideoFormat *fi = nullptr;
-    VSFrame *dst = nullptr;
-
-    int PlaneCount;
+    ColorFamily family;
     int Bps;
     int bps;
 
@@ -261,90 +288,33 @@ protected:
     int stride;
     int pcount;
 
-    int src_height[VSMaxPlaneCount];
-    int src_width[VSMaxPlaneCount];
-    int src_stride[VSMaxPlaneCount];
-    int src_pcount[VSMaxPlaneCount];
-
-    int dst_height[VSMaxPlaneCount];
-    int dst_width[VSMaxPlaneCount];
-    int dst_stride[VSMaxPlaneCount];
-    int dst_pcount[VSMaxPlaneCount];
-
-private:
-    template < typename T >
-    void process_core();
+    const void *srcp[MaxPlaneCount];
+    void *dstp[MaxPlaneCount];
 
 protected:
     virtual void process_core8() = 0;
     virtual void process_core16() = 0;
 
 public:
-    VSProcess(const VSData &_d, int n, VSFrameContext *frameCtx, VSCore *core, const VSAPI *_vsapi)
-        : d(_d), vsapi(_vsapi)
+    FrameProcess(const FilterData &d, const FrameIO &io)
+        : family(d.format.family), Bps(d.format.bytes), bps(d.format.bits),
+        height(io.height), width(io.width), stride(io.stride), pcount(io.stride * io.height)
     {
-        src = vsapi->getFrameFilter(n, d.node, frameCtx);
-        fi = vsapi->getVideoFrameFormat(src);
-
-        PlaneCount = fi->numPlanes;
-        Bps = fi->bytesPerSample;
-        bps = fi->bitsPerSample;
-
-        height = vsapi->getFrameHeight(src, 0);
-        width = vsapi->getFrameWidth(src, 0);
-        stride = static_cast<int>(vsapi->getStride(src, 0) / Bps);
-        pcount = stride * height;
-
-        int planes[VSMaxPlaneCount];
-        const VSFrame *cp_planes[VSMaxPlaneCount];
-
-        for (int i = 0; i < VSMaxPlaneCount; i++)
+        for (int i = 0; i < MaxPlaneCount; i++)
         {
-            planes[i] = i;
-            cp_planes[i] = d.process[i] ? nullptr : src;
-        }
-
-        dst = vsapi->newVideoFrame2(fi, width, height, cp_planes, planes, src, core);
-
-        for (int i = 0; i < PlaneCount; i++)
-        {
-            src_height[i] = vsapi->getFrameHeight(src, i);
-            src_width[i] = vsapi->getFrameWidth(src, i);
-            src_stride[i] = static_cast<int>(vsapi->getStride(src, i) / Bps);
-            src_pcount[i] = src_stride[i] * src_height[i];
-
-            dst_height[i] = vsapi->getFrameHeight(dst, i);
-            dst_width[i] = vsapi->getFrameWidth(dst, i);
-            dst_stride[i] = static_cast<int>(vsapi->getStride(dst, i) / Bps);
-            dst_pcount[i] = dst_stride[i] * dst_height[i];
+            srcp[i] = io.src[i];
+            dstp[i] = io.dst[i];
         }
     }
 
-    virtual ~VSProcess()
+    virtual ~FrameProcess() {}
+
+    void process()
     {
-        vsapi->freeFrame(src);
-    }
-
-    VSFrame * process()
-    {
-        int i;
-
-        for (i = 0; i < PlaneCount; i++)
-        {
-            if (d.process[i]) break;
-        }
-        if (i >= PlaneCount) return dst;
-
-        else if (Bps == 1)
-        {
+        if (Bps == 1)
             process_core8();
-        }
         else if (Bps == 2)
-        {
             process_core16();
-        }
-
-        return dst;
     }
 };
 

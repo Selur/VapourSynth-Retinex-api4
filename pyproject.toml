@@ -5,7 +5,7 @@ requires = ['meson-python>=0.15']
 [project]
 name = 'vapoursynth-retinex'
 dynamic = ['version']
-description = 'Retinex (MSRCP/MSRCR) plugin for VapourSynth (API 4)'
+description = 'Retinex (MSRCP/MSRCR) plugin for VapourSynth (API 4) and AviSynth+'
 readme = 'README.md'
 requires-python = '>=3.8'
 license = { file = 'LICENSE' }

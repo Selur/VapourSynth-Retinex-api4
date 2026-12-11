@@ -46,7 +46,7 @@ const struct MSRPara
 
 
 class MSRData
-    : public VSData
+    : public FilterData
 {
 public:
     std::vector<double> sigma;
@@ -61,54 +61,34 @@ public:
     const retinex::Kernels *kernels = nullptr;
     mutable PlanePool pool;
 
-private:
-    void fulls_select()
-    {
-        fulls = vi->format.colorFamily == cfRGB;
-    }
-
 public:
-    MSRData(const VSAPI *_vsapi = nullptr, std::string _FunctionName = "MSR", std::string _NameSpace = "retinex")
-        : VSData(_vsapi, _FunctionName, _NameSpace) {}
+    MSRData(std::string _FunctionName = "MSR")
+        : FilterData(_FunctionName) {}
 
     virtual ~MSRData() {}
 
-    virtual int arguments_process(const VSMap *in, VSMap *out)
+    virtual std::string init(const Args &args, const ClipFormat &fmt)
     {
-        int error;
         int i, m;
 
-        node = vsapi->mapGetNode(in, "input", 0, nullptr);
-        vi = vsapi->getVideoInfo(node);
+        format = fmt;
 
-        if (!vsh::isConstantVideoFormat(vi))
-        {
-            setError(out, "Invalid input clip, only constant format and dimensions input supported");
-            return 1;
-        }
-        if (vi->format.sampleType != stInteger || (vi->format.bytesPerSample != 1 && vi->format.bytesPerSample != 2))
-        {
-            setError(out, "Invalid input clip, only 8-16 bit int formats supported");
-            return 1;
-        }
-        if (vi->format.subSamplingH || vi->format.subSamplingW)
-        {
-            setError(out, "sub-sampled format is not supported, convert it to YUV444 or RGB first");
-            return 1;
-        }
+        if (!fmt.constant)
+            return "Invalid input clip, only constant format and dimensions input supported";
+        if (!fmt.integer || (fmt.bytes != 1 && fmt.bytes != 2))
+            return "Invalid input clip, only 8-16 bit int formats supported";
+        if (fmt.subsampled)
+            return "sub-sampled format is not supported, convert it to YUV444 or RGB first";
 
-        m = vsapi->mapNumElements(in, "sigma");
+        m = args.num("sigma");
         if (m > 0)
         {
             for (i = 0; i < m; i++)
             {
-                sigma.push_back(vsapi->mapGetFloat(in, "sigma", i, nullptr));
+                sigma.push_back(args.f("sigma", i));
 
                 if (sigma[i] < 0)
-                {
-                    setError(out, "Invalid \"sigma\" assigned, must be non-negative float number");
-                    return 1;
-                }
+                    return "Invalid \"sigma\" assigned, must be non-negative float number";
             }
         }
         else
@@ -122,56 +102,29 @@ public:
         {
             if (sigma[s] > 0) break;
         }
-        if (s >= scount)
-        {
-            for (i = 0; i < VSMaxPlaneCount; i++)
-                process[i] = 0;
-        }
+        enabled = s < scount;
 
-        lower_thr = vsapi->mapGetFloat(in, "lower_thr", 0, &error);
-        if (error)
-            lower_thr = MSRDefault.lower_thr;
+        lower_thr = args.num("lower_thr") ? args.f("lower_thr") : MSRDefault.lower_thr;
         if (lower_thr < 0)
-        {
-            setError(out, "Invalid \"lower_thr\" assigned, must be float number ranges in [0, 1)");
-            return 1;
-        }
+            return "Invalid \"lower_thr\" assigned, must be float number ranges in [0, 1)";
 
-        upper_thr = vsapi->mapGetFloat(in, "upper_thr", 0, &error);
-        if (error)
-            upper_thr = MSRDefault.upper_thr;
+        upper_thr = args.num("upper_thr") ? args.f("upper_thr") : MSRDefault.upper_thr;
         if (upper_thr < 0)
-        {
-            setError(out, "Invalid \"upper_thr\" assigned, must be float number ranges in [0, 1)");
-            return 1;
-        }
+            return "Invalid \"upper_thr\" assigned, must be float number ranges in [0, 1)";
 
         if (lower_thr + upper_thr >= 1)
-        {
-            setError(out, "Invalid \"lower_thr\" and \"upper_thr\" assigned, the sum of which mustn't equal or exceed 1");
-            return 1;
-        }
+            return "Invalid \"lower_thr\" and \"upper_thr\" assigned, the sum of which mustn't equal or exceed 1";
 
-        fulls = vsapi->mapGetInt(in, "fulls", 0, &error) == 0 ? false : true;
-        if (error)
-            fulls_select();
+        fulls = args.num("fulls") ? args.b("fulls") : fmt.family == ColorFamily::RGB;
+        fulld = args.num("fulld") ? args.b("fulld") : fulls;
 
-        fulld = vsapi->mapGetInt(in, "fulld", 0, &error) == 0 ? false : true;
-        if (error)
-            fulld = fulls;
-
-        int opt = vsh::int64ToIntS(vsapi->mapGetInt(in, "opt", 0, &error));
-        if (error)
-            opt = -1;
+        int opt = args.num("opt") ? args.i("opt") : -1;
         retinex::Isa isa;
         if (!retinex::selectIsa(opt, &isa))
-        {
-            setError(out, "Invalid \"opt\" assigned, this CPU or build lacks the instruction set (-1 auto, 0 C, 1 SSE2, 2 AVX2, 3 NEON)");
-            return 1;
-        }
+            return "Invalid \"opt\" assigned, this CPU or build lacks the instruction set (-1 auto, 0 C, 1 SSE2, 2 AVX2, 3 NEON)";
         kernels = retinex::getKernels(isa);
 
-        return 0;
+        return "";
     }
 };
 
@@ -194,7 +147,7 @@ struct ColorBalance
 
 
 class MSRProcess
-    : public VSProcess
+    : public FrameProcess
 {
 private:
     const MSRData &d;
@@ -208,8 +161,8 @@ protected:
     virtual void process_core16() = 0;
 
 public:
-    MSRProcess(const MSRData &_d, int n, VSFrameContext *frameCtx, VSCore *core, const VSAPI *_vsapi)
-        : VSProcess(_d, n, frameCtx, core, _vsapi), d(_d) {}
+    MSRProcess(const MSRData &_d, const FrameIO &io)
+        : FrameProcess(_d, io), d(_d) {}
 
     virtual ~MSRProcess() {}
 
@@ -234,7 +187,8 @@ int MSRProcess::SimplestColorBalance(T *dst, const FLType *odata, const T *src, 
 
     if (!ColorBalanceParams(odata, min, max, static_cast<FLType>(dFloor), static_cast<FLType>(dCeil), true, cb))
     {
-        memcpy(dst, src, sizeof(T)*pcount);
+        for (j = 0; j < height; j++)
+            memcpy(dst + stride * j, src + stride * j, sizeof(T) * width);
         return 1;
     }
 

@@ -1,7 +1,7 @@
 project('Retinex', 'cpp',
   default_options : ['buildtype=release', 'b_ndebug=if-release', 'cpp_std=c++14'],
   meson_version : '>=0.64.0',
-  version : '5.3.0'
+  version : '5.4.0'
 )
 
 sources = [
@@ -9,10 +9,12 @@ sources = [
   'source/Gaussian.cpp',
   'source/kernels_c.cpp',
   'source/MSR.cpp',
-  'source/MSRCP.cpp',
-  'source/MSRCR.cpp',
+  'source/AVSPlugin.cpp',
   'source/VSPlugin.cpp'
 ]
+
+# One library for both hosts: VapourSynth (VapourSynthPluginInit2) and AviSynth+ (AvisynthPluginInit3, vendored 3.7.5 headers).
+avisynth_inc = include_directories('include/avisynth')
 
 # Prefer system VapourSynth headers, fall back to the vendored API 4 headers.
 system_vs_dep = dependency('vapoursynth', version : '>=55', required : false)
@@ -77,7 +79,7 @@ endif
 
 shared_module('retinex', sources,
   dependencies : vapoursynth_dep,
-  include_directories : include_directories('include'),
+  include_directories : [include_directories('include'), avisynth_inc],
   link_with : simd_libs,
   install : true,
   install_dir : install_dir,

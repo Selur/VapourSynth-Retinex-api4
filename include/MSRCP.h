@@ -44,33 +44,24 @@ public:
     double chroma_protect = MSRCPDefault.chroma_protect;
 
 public:
-    MSRCPData(const VSAPI *_vsapi = nullptr, std::string _FunctionName = "MSRCP")
-        : MSRData(_vsapi, _FunctionName) {}
+    MSRCPData(std::string _FunctionName = "MSRCP")
+        : MSRData(_FunctionName) {}
 
     ~MSRCPData() {}
 
-    virtual int arguments_process(const VSMap *in, VSMap *out)
+    virtual std::string init(const Args &args, const ClipFormat &fmt)
     {
-        if (MSRData::arguments_process(in, out))
-            return 1;
+        std::string error = MSRData::init(args, fmt);
+        if (!error.empty())
+            return error;
 
-        int error;
-
-        chroma_protect = vsapi->mapGetFloat(in, "chroma_protect", 0, &error);
-        if (error)
-            chroma_protect = MSRCPDefault.chroma_protect;
+        chroma_protect = args.num("chroma_protect") ? args.f("chroma_protect") : MSRCPDefault.chroma_protect;
         if (chroma_protect < 1)
-        {
-            setError(out, "Invalid \"chroma_protect\" assigned, must be float number ranges in [1, +inf)");
-            return 1;
-        }
+            return "Invalid \"chroma_protect\" assigned, must be float number ranges in [1, +inf)";
 
-        return 0;
+        return "";
     }
 };
-
-
-void VS_CC MSRCPCreate(const VSMap *in, VSMap *out, void *userData, VSCore *core, const VSAPI *vsapi);
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -91,8 +82,8 @@ protected:
     virtual void process_core16() { process_core<uint16_t>(); }
 
 public:
-    MSRCPProcess(const MSRCPData &_d, int n, VSFrameContext *frameCtx, VSCore *core, const VSAPI *_vsapi)
-        : MSRProcess(_d, n, frameCtx, core, _vsapi), d(_d) {}
+    MSRCPProcess(const MSRCPData &_d, const FrameIO &io)
+        : MSRProcess(_d, io), d(_d) {}
 
     virtual ~MSRCPProcess() {}
 };
@@ -145,11 +136,11 @@ void MSRCPProcess::process_core()
     FLType *idata = d.pool.get(pcount);
     FLType *odata = d.pool.get(pcount);
 
-    if (fi->colorFamily == cfGray) // Procedure for Gray color family
+    if (family == ColorFamily::Gray) // Procedure for Gray color family
     {
         // Get read and write pointer for src and dst
-        Ysrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 0));
-        Ydstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 0));
+        Ysrcp = reinterpret_cast<const T *>(srcp[0]);
+        Ydstp = reinterpret_cast<T *>(dstp[0]);
 
         // Derive floating point intensity channel from integer Y channel
         if (d.fulls)
@@ -213,18 +204,18 @@ void MSRCPProcess::process_core()
                 Ydstp[i] = static_cast<T>(out(i) * dRangeFL + offset);
         }
     }
-    else if (fi->colorFamily == cfRGB) // Procedure for RGB color family
+    else if (family == ColorFamily::RGB) // Procedure for RGB color family
     {
         // Get read and write pointer for src and dst
         const T *Rsrcp, *Gsrcp, *Bsrcp;
         T *Rdstp, *Gdstp, *Bdstp;
 
-        Rsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 0));
-        Rdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 0));
-        Gsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 1));
-        Gdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 1));
-        Bsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 2));
-        Bdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 2));
+        Rsrcp = reinterpret_cast<const T *>(srcp[0]);
+        Rdstp = reinterpret_cast<T *>(dstp[0]);
+        Gsrcp = reinterpret_cast<const T *>(srcp[1]);
+        Gdstp = reinterpret_cast<T *>(dstp[1]);
+        Bsrcp = reinterpret_cast<const T *>(srcp[2]);
+        Bdstp = reinterpret_cast<T *>(dstp[2]);
 
         // Derive floating point intensity channel from integer RGB channel
         if (d.fulls)
@@ -329,12 +320,12 @@ void MSRCPProcess::process_core()
         const T *Usrcp, *Vsrcp;
         T *Udstp, *Vdstp;
 
-        Ysrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 0));
-        Ydstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 0));
-        Usrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 1));
-        Udstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 1));
-        Vsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 2));
-        Vdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 2));
+        Ysrcp = reinterpret_cast<const T *>(srcp[0]);
+        Ydstp = reinterpret_cast<T *>(dstp[0]);
+        Usrcp = reinterpret_cast<const T *>(srcp[1]);
+        Udstp = reinterpret_cast<T *>(dstp[1]);
+        Vsrcp = reinterpret_cast<const T *>(srcp[2]);
+        Vdstp = reinterpret_cast<T *>(dstp[2]);
 
         // Derive floating point intensity channel from integer Y channel
         if (d.fulls)

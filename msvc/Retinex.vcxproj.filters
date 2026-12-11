@@ -33,6 +33,9 @@
     <ClInclude Include="..\include\Kernels.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\include\Version.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\source\kernels_impl.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -56,13 +59,10 @@
     <ClCompile Include="..\source\VSPlugin.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\source\MSRCP.cpp">
+    <ClCompile Include="..\source\AVSPlugin.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\source\MSR.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\source\MSRCR.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

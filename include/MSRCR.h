@@ -44,39 +44,27 @@ public:
     double restore = MSRCRDefault.restore;
 
 public:
-    MSRCRData(const VSAPI *_vsapi = nullptr, std::string _FunctionName = "MSRCR")
-        : MSRData(_vsapi, _FunctionName) {}
+    MSRCRData(std::string _FunctionName = "MSRCR")
+        : MSRData(_FunctionName) {}
 
     ~MSRCRData() {}
 
-    virtual int arguments_process(const VSMap *in, VSMap *out)
+    virtual std::string init(const Args &args, const ClipFormat &fmt)
     {
-        if (MSRData::arguments_process(in, out))
-            return 1;
+        std::string error = MSRData::init(args, fmt);
+        if (!error.empty())
+            return error;
 
-        int error;
+        if (fmt.family != ColorFamily::RGB)
+            return "Invalid input clip, only RGB format input supported";
 
-        if (vi->format.colorFamily != cfRGB)
-        {
-            setError(out, "Invalid input clip, only RGB format input supported");
-            return 1;
-        }
-
-        restore = vsapi->mapGetFloat(in, "restore", 0, &error);
-        if (error)
-            restore = MSRCRDefault.restore;
+        restore = args.num("restore") ? args.f("restore") : MSRCRDefault.restore;
         if (restore < 0)
-        {
-            setError(out, "Invalid \"restore\" assigned, must be non-negative float number");
-            return 1;
-        }
+            return "Invalid \"restore\" assigned, must be non-negative float number";
 
-        return 0;
+        return "";
     }
 };
-
-
-void VS_CC MSRCRCreate(const VSMap *in, VSMap *out, void *userData, VSCore *core, const VSAPI *vsapi);
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -97,8 +85,8 @@ protected:
     virtual void process_core16() { process_core<uint16_t>(); }
 
 public:
-    MSRCRProcess(const MSRCRData &_d, int n, VSFrameContext *frameCtx, VSCore *core, const VSAPI *_vsapi)
-        : MSRProcess(_d, n, frameCtx, core, _vsapi), d(_d) {}
+    MSRCRProcess(const MSRCRData &_d, const FrameIO &io)
+        : MSRProcess(_d, io), d(_d) {}
 
     virtual ~MSRCRProcess() {}
 };
@@ -138,12 +126,12 @@ void MSRCRProcess::process_core()
     const T *Rsrcp, *Gsrcp, *Bsrcp;
     T *Rdstp, *Gdstp, *Bdstp;
 
-    Rsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 0));
-    Rdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 0));
-    Gsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 1));
-    Gdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 1));
-    Bsrcp = reinterpret_cast<const T *>(vsapi->getReadPtr(src, 2));
-    Bdstp = reinterpret_cast<T *>(vsapi->getWritePtr(dst, 2));
+    Rsrcp = reinterpret_cast<const T *>(srcp[0]);
+    Rdstp = reinterpret_cast<T *>(dstp[0]);
+    Gsrcp = reinterpret_cast<const T *>(srcp[1]);
+    Gdstp = reinterpret_cast<T *>(dstp[1]);
+    Bsrcp = reinterpret_cast<const T *>(srcp[2]);
+    Bdstp = reinterpret_cast<T *>(dstp[2]);
 
     // If src is not of full range, determine the Floor and Ceil by the maximum and minimum value in the frame
     if (!d.fulls)
