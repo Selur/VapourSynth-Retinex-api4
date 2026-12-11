@@ -58,6 +58,9 @@ public:
     bool fulls = MSRDefault.fulls;
     bool fulld = MSRDefault.fulld;
 
+    const retinex::Kernels *kernels = nullptr;
+    mutable PlanePool pool;
+
 private:
     void fulls_select()
     {
@@ -157,12 +160,37 @@ public:
         if (error)
             fulld = fulls;
 
+        int opt = vsh::int64ToIntS(vsapi->mapGetInt(in, "opt", 0, &error));
+        if (error)
+            opt = -1;
+        retinex::Isa isa;
+        if (!retinex::selectIsa(opt, &isa))
+        {
+            setError(out, "Invalid \"opt\" assigned, this CPU or build lacks the instruction set (-1 auto, 0 C, 1 SSE2, 2 AVX2, 3 NEON)");
+            return 1;
+        }
+        kernels = retinex::getKernels(isa);
+
         return 0;
     }
 };
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+// Linear map of the simplest color balance; copy means the filtered plane is flat and the source is used unchanged.
+// Without clipping Floor and Ceil are -FLType_MAX and FLType_MAX, which leaves every finite value as it is.
+struct ColorBalance
+{
+    bool copy = false;
+    FLType gain = 1, offset = 0, Floor = -FLType_MAX, Ceil = FLType_MAX;
+
+    FLType apply(FLType x) const
+    {
+        return Clip(x * gain + offset, Floor, Ceil);
+    }
+};
 
 
 class MSRProcess
@@ -185,13 +213,13 @@ public:
 
     virtual ~MSRProcess() {}
 
-    // Multi Scale Retinex process kernel for floating point data
-    int MSRKernel(FLType *odata, const FLType *idata) const;
+    // Multi Scale Retinex process kernel for floating point data; minmax (if given) receives the minimum and maximum of odata
+    int MSRKernel(FLType *odata, const FLType *idata, FLType *minmax = nullptr) const;
 
-    // Simplest color balance with pixel clipping on either side of the dynamic range
-    int SimplestColorBalance(FLType *odata, const FLType *idata) const; // odata as input and output, idata as source
+    // Simplest color balance with pixel clipping on either side of the dynamic range: the linear map from odata to [Floor, Ceil]
+    bool ColorBalanceParams(const FLType *odata, FLType min, FLType max, FLType Floor, FLType Ceil, bool round, ColorBalance &cb) const;
     template < typename T >
-    int SimplestColorBalance(T *dst, FLType *odata, const T *src, T dFloor, T dCeil) const; // odata as input, dst as output, src as source
+    int SimplestColorBalance(T *dst, const FLType *odata, const T *src, T dFloor, T dCeil, FLType min, FLType max) const; // odata as input, dst as output, src as source
 };
 
 
@@ -199,102 +227,22 @@ public:
 
 
 template < typename T >
-int MSRProcess::SimplestColorBalance(T *dst, FLType *odata, const T *src, T dFloor, T dCeil) const
+int MSRProcess::SimplestColorBalance(T *dst, const FLType *odata, const T *src, T dFloor, T dCeil, FLType min, FLType max) const
 {
     int i, j, upper;
+    ColorBalance cb;
 
-    FLType offset, gain;
-    FLType min = FLType_MAX;
-    FLType max = -FLType_MAX;
-
-    FLType dFloorFL = static_cast<FLType>(dFloor);
-    FLType dCeilFL = static_cast<FLType>(dCeil);
-    FLType dRangeFL = dCeilFL - dFloorFL;
-
-    for (j = 0; j < height; j++)
-    {
-        i = stride * j;
-        for (upper = i + width; i < upper; i++)
-        {
-            min = Min(min, odata[i]);
-            max = Max(max, odata[i]);
-        }
-    }
-
-    if (max <= min)
+    if (!ColorBalanceParams(odata, min, max, static_cast<FLType>(dFloor), static_cast<FLType>(dCeil), true, cb))
     {
         memcpy(dst, src, sizeof(T)*pcount);
         return 1;
     }
 
-    if (d.lower_thr > 0 || d.upper_thr > 0)
+    for (j = 0; j < height; j++)
     {
-        int h, HistBins = d.HistBins;
-        int Count, MaxCount;
-
-        int *Histogram = vs_aligned_malloc<int>(sizeof(int)*HistBins, Alignment);
-        memset(Histogram, 0, sizeof(int)*HistBins);
-
-        gain = (HistBins - 1) / (max - min);
-        offset = -min * gain;
-
-        for (j = 0; j < height; j++)
-        {
-            i = stride * j;
-            for (upper = i + width; i < upper; i++)
-            {
-                Histogram[static_cast<int>(odata[i] * gain + offset)]++;
-            }
-        }
-
-        gain = (max - min) / (HistBins - 1);
-        offset = min;
-
-        Count = 0;
-        MaxCount = static_cast<int>(width*height*d.lower_thr + 0.5);
-
-        for (h = 0; h < HistBins; h++)
-        {
-            Count += Histogram[h];
-            if (Count > MaxCount) break;
-        }
-
-        min = h * gain + offset;
-
-        Count = 0;
-        MaxCount = static_cast<int>(width*height*d.upper_thr + 0.5);
-
-        for (h = HistBins - 1; h >= 0; h--)
-        {
-            Count += Histogram[h];
-            if (Count > MaxCount) break;
-        }
-
-        max = h * gain + offset;
-
-        vs_aligned_free(Histogram);
-    }
-
-    gain = dRangeFL / (max - min);
-    offset = -min * gain + dFloorFL + FLType(0.5);
-
-    if (d.lower_thr > 0 || d.upper_thr > 0)
-    {
-        for (j = 0; j < height; j++)
-        {
-            i = stride * j;
-            for (upper = i + width; i < upper; i++)
-                dst[i] = static_cast<T>(Clip(odata[i] * gain + offset, dFloorFL, dCeilFL));
-        }
-    }
-    else
-    {
-        for (j = 0; j < height; j++)
-        {
-            i = stride * j;
-            for (upper = i + width; i < upper; i++)
-                dst[i] = static_cast<T>(odata[i] * gain + offset);
-        }
+        i = stride * j;
+        for (upper = i + width; i < upper; i++)
+            dst[i] = static_cast<T>(cb.apply(odata[i]));
     }
 
     return 0;

@@ -2,8 +2,8 @@
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros">
-    <!-- Directory containing VapourSynth4.h and VSHelper4.h; override with /p:VapourSynthIncludeDir=... -->
-    <VapourSynthIncludeDir Condition="'$(VapourSynthIncludeDir)'==''">C:\Program Files\VapourSynth\sdk\include\vapoursynth</VapourSynthIncludeDir>
+    <!-- Directory containing VapourSynth4.h and VSHelper4.h (default: the bundled copy); override with /p:VapourSynthIncludeDir=... -->
+    <VapourSynthIncludeDir Condition="'$(VapourSynthIncludeDir)'==''">$(MSBuildThisFileDirectory)..\include\vapoursynth</VapourSynthIncludeDir>
   </PropertyGroup>
   <PropertyGroup>
     <TargetExt>.dll</TargetExt>

@@ -5,7 +5,9 @@ project('Retinex', 'cpp',
 )
 
 sources = [
+  'source/cpu.cpp',
   'source/Gaussian.cpp',
+  'source/kernels_c.cpp',
   'source/MSR.cpp',
   'source/MSRCP.cpp',
   'source/MSRCR.cpp',
@@ -20,8 +22,39 @@ else
   vapoursynth_dep = declare_dependency(include_directories : include_directories('include/vapoursynth'))
 endif
 
-if host_machine.cpu_family().startswith('x86') and meson.get_compiler('cpp').get_argument_syntax() == 'gcc'
+cxx = meson.get_compiler('cpp')
+msvc = cxx.get_argument_syntax() == 'msvc'
+clang_cl = cxx.get_id() == 'clang-cl'
+
+if host_machine.cpu_family().startswith('x86') and not msvc
   add_project_arguments('-mfpmath=sse', '-msse2', language : 'cpp')
+endif
+
+# No FMA contraction: every SIMD tier gives the same results as the C++ code.
+if clang_cl
+  add_project_arguments('/clang:-ffp-contract=off', language : 'cpp')
+elif not msvc
+  add_project_arguments('-ffp-contract=off', language : 'cpp')
+endif
+
+# SIMD kernels, each in its own library with its own instruction set flags; selected at runtime (cpu.cpp).
+cpu = host_machine.cpu_family()
+simd_libs = []
+if cpu == 'x86_64' or cpu == 'x86'
+  simd = {
+    'sse2' : {'msvc' : [], 'gcc' : ['-msse2']},
+    'avx2' : {'msvc' : ['/arch:AVX2'], 'gcc' : ['-mavx2']},
+  }
+  foreach name, s : simd
+    simd_libs += static_library('kernels_' + name, 'source/kernels_' + name + '.cpp',
+      include_directories : include_directories('include'),
+      cpp_args : (msvc and not clang_cl) ? s['msvc'] : s['gcc'],
+      gnu_symbol_visibility : 'hidden',
+      pic : true
+    )
+  endforeach
+elif cpu == 'aarch64'
+  sources += 'source/kernels_neon.cpp'
 endif
 
 # VapourSynth only autoloads *.dylib on macOS, while Meson defaults to *.so for modules.
@@ -45,8 +78,24 @@ endif
 shared_module('retinex', sources,
   dependencies : vapoursynth_dep,
   include_directories : include_directories('include'),
+  link_with : simd_libs,
   install : true,
   install_dir : install_dir,
   gnu_symbol_visibility : 'hidden',
   kwargs : module_kwargs
 )
+
+# Every SIMD tier against the C++ kernels on random data (meson test; kernel_test --bench also times them); not part of wheel builds.
+if not get_option('python_package')
+  kernel_sources = ['test/kernel_test.cpp', 'source/cpu.cpp', 'source/Gaussian.cpp', 'source/kernels_c.cpp']
+  if cpu == 'aarch64'
+    kernel_sources += 'source/kernels_neon.cpp'
+  endif
+  kernel_test = executable('kernel_test', kernel_sources,
+    dependencies : vapoursynth_dep,
+    include_directories : include_directories('include'),
+    link_with : simd_libs,
+    install : false
+  )
+  test('kernels', kernel_test, timeout : 300)
+endif

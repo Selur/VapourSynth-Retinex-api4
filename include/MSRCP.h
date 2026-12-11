@@ -142,8 +142,8 @@ void MSRCPProcess::process_core()
     FLType dRangeCFL = static_cast<FLType>(dRangeC);
 
     // Allocate floating point data buff
-    FLType *idata = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
-    FLType *odata = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
+    FLType *idata = d.pool.get(pcount);
+    FLType *odata = d.pool.get(pcount);
 
     if (fi->colorFamily == cfGray) // Procedure for Gray color family
     {
@@ -196,9 +196,13 @@ void MSRCPProcess::process_core()
         }
 
         // Apply MSR to floating point intensity channel
-        MSRKernel(odata, idata);
-        // Simplest color balance with pixel clipping on either side of the dynamic range
-        SimplestColorBalance(odata, idata);
+        FLType minmax[2];
+        MSRKernel(odata, idata, minmax);
+        // Simplest color balance with pixel clipping on either side of the dynamic range, applied while writing the output
+        ColorBalance cb;
+        ColorBalanceParams(odata, minmax[0], minmax[1], 0, 1, false, cb);
+        const FLType *cbsrc = cb.copy ? idata : odata;
+        auto out = [&](int k) { return cb.apply(cbsrc[k]); };
 
         // Convert floating point intensity channel to integer Y channel
         offset = dFloorFL + FLType(0.5);
@@ -206,7 +210,7 @@ void MSRCPProcess::process_core()
         {
             i = stride * j;
             for (upper = i + width; i < upper; i++)
-                Ydstp[i] = static_cast<T>(odata[i] * dRangeFL + offset);
+                Ydstp[i] = static_cast<T>(out(i) * dRangeFL + offset);
         }
     }
     else if (fi->colorFamily == cfRGB) // Procedure for RGB color family
@@ -268,9 +272,13 @@ void MSRCPProcess::process_core()
         }
 
         // Apply MSR to floating point intensity channel
-        MSRKernel(odata, idata);
-        // Simplest color balance with pixel clipping on either side of the dynamic range
-        SimplestColorBalance(odata, idata);
+        FLType minmax[2];
+        MSRKernel(odata, idata, minmax);
+        // Simplest color balance with pixel clipping on either side of the dynamic range, applied while writing the output
+        ColorBalance cb;
+        ColorBalanceParams(odata, minmax[0], minmax[1], 0, 1, false, cb);
+        const FLType *cbsrc = cb.copy ? idata : odata;
+        auto out = [&](int k) { return cb.apply(cbsrc[k]); };
 
         // Adjust integer RGB channel according to filtering result in floating point intensity channel
         T Rval, Gval, Bval;
@@ -286,7 +294,7 @@ void MSRCPProcess::process_core()
                     Rval = Rsrcp[i];
                     Gval = Gsrcp[i];
                     Bval = Bsrcp[i];
-                    gain = idata[i] <= 0 ? 1 : odata[i] / idata[i];
+                    gain = idata[i] <= 0 ? 1 : out(i) / idata[i];
                     gain = Min(sRangeFL / Max(Rval, Max(Gval, Bval)), gain);
                     Rdstp[i] = static_cast<T>(Rval * gain + offset);
                     Gdstp[i] = static_cast<T>(Gval * gain + offset);
@@ -306,7 +314,7 @@ void MSRCPProcess::process_core()
                     Rval = Rsrcp[i] - sFloor;
                     Gval = Gsrcp[i] - sFloor;
                     Bval = Bsrcp[i] - sFloor;
-                    gain = idata[i] <= 0 ? 1 : odata[i] / idata[i];
+                    gain = idata[i] <= 0 ? 1 : out(i) / idata[i];
                     gain = Min(sRangeFL / Max(Rval, Max(Gval, Bval)), gain) * scale;
                     Rdstp[i] = static_cast<T>(Rval * gain + offset);
                     Gdstp[i] = static_cast<T>(Gval * gain + offset);
@@ -373,9 +381,13 @@ void MSRCPProcess::process_core()
         }
 
         // Apply MSR to floating point intensity channel
-        MSRKernel(odata, idata);
-        // Simplest color balance with pixel clipping on either side of the dynamic range
-        SimplestColorBalance(odata, idata);
+        FLType minmax[2];
+        MSRKernel(odata, idata, minmax);
+        // Simplest color balance with pixel clipping on either side of the dynamic range, applied while writing the output
+        ColorBalance cb;
+        ColorBalanceParams(odata, minmax[0], minmax[1], 0, 1, false, cb);
+        const FLType *cbsrc = cb.copy ? idata : odata;
+        auto out = [&](int k) { return cb.apply(cbsrc[k]); };
 
         // Convert floating point intensity channel to integer Y channel
         // Adjust integer UV channel according to filtering result in floating point intensity channel
@@ -399,14 +411,14 @@ void MSRCPProcess::process_core()
                 Uval = Usrcp[i] - sNeutral;
                 Vval = Vsrcp[i] - sNeutral;
                 if (d.chroma_protect > 1)
-                    gain = idata[i] <= 0 ? 1 : log(odata[i] / idata[i] * chroma_protect_mul1 + 1) * chroma_protect_mul2;
+                    gain = idata[i] <= 0 ? 1 : log(out(i) / idata[i] * chroma_protect_mul1 + 1) * chroma_protect_mul2;
                 else
-                    gain = idata[i] <= 0 ? 1 : odata[i] / idata[i];
+                    gain = idata[i] <= 0 ? 1 : out(i) / idata[i];
                 if (dRangeCFL == sRangeCFL)
                     gain = Min(sRangeC2FL / Max(Abs(Uval), Abs(Vval)), gain);
                 else
                     gain = Min(sRangeC2FL / Max(Abs(Uval), Abs(Vval)), gain) * scale;
-                Ydstp[i] = static_cast<T>(odata[i] * dRangeFL + offsetY);
+                Ydstp[i] = static_cast<T>(out(i) * dRangeFL + offsetY);
                 Udstp[i] = static_cast<T>(Uval * gain + offset);
                 Vdstp[i] = static_cast<T>(Vval * gain + offset);
             }
@@ -414,8 +426,8 @@ void MSRCPProcess::process_core()
     }
 
     // Free floating point data buff
-    vs_aligned_free(idata);
-    vs_aligned_free(odata);
+    d.pool.put(idata, pcount);
+    d.pool.put(odata, pcount);
 }
 
 

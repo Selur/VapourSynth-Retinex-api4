@@ -129,10 +129,10 @@ void MSRCRProcess::process_core()
     //FLType dRangeFL = static_cast<FLType>(dRange);
 
     // Allocate floating point data buff
-    FLType *idata = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
-    FLType *odataR = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
-    FLType *odataG = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
-    FLType *odataB = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
+    FLType *idata = d.pool.get(pcount);
+    FLType *odataR = d.pool.get(pcount);
+    FLType *odataG = d.pool.get(pcount);
+    FLType *odataB = d.pool.get(pcount);
 
     // Get read and write pointer for src and dst
     const T *Rsrcp, *Gsrcp, *Bsrcp;
@@ -251,6 +251,8 @@ void MSRCRProcess::process_core()
     // Color restoration
     FLType RvalFL, GvalFL, BvalFL;
     FLType temp;
+    // Minimum and maximum of each restored channel for the color balance
+    FLType minR = FLType_MAX, maxR = -FLType_MAX, minG = FLType_MAX, maxG = -FLType_MAX, minB = FLType_MAX, maxB = -FLType_MAX;
 
     for (j = 0; j < height; j++)
     {
@@ -265,19 +267,25 @@ void MSRCRProcess::process_core()
             odataR[i] *= log(RvalFL * temp + 1);
             odataG[i] *= log(GvalFL * temp + 1);
             odataB[i] *= log(BvalFL * temp + 1);
+            minR = Min(minR, odataR[i]);
+            maxR = Max(maxR, odataR[i]);
+            minG = Min(minG, odataG[i]);
+            maxG = Max(maxG, odataG[i]);
+            minB = Min(minB, odataB[i]);
+            maxB = Max(maxB, odataB[i]);
         }
     }
 
     // Simplest color balance with pixel clipping on either side of the dynamic range
-    SimplestColorBalance(Rdstp, odataR, Rsrcp, dFloor, dCeil);
-    SimplestColorBalance(Gdstp, odataG, Gsrcp, dFloor, dCeil);
-    SimplestColorBalance(Bdstp, odataB, Bsrcp, dFloor, dCeil);
+    SimplestColorBalance(Rdstp, odataR, Rsrcp, dFloor, dCeil, minR, maxR);
+    SimplestColorBalance(Gdstp, odataG, Gsrcp, dFloor, dCeil, minG, maxG);
+    SimplestColorBalance(Bdstp, odataB, Bsrcp, dFloor, dCeil, minB, maxB);
 
     // Free floating point data buff
-    vs_aligned_free(idata);
-    vs_aligned_free(odataR);
-    vs_aligned_free(odataG);
-    vs_aligned_free(odataB);
+    d.pool.put(idata, pcount);
+    d.pool.put(odataR, pcount);
+    d.pool.put(odataG, pcount);
+    d.pool.put(odataB, pcount);
 }
 
 

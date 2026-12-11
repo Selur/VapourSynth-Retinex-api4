@@ -45,7 +45,7 @@ For processing in YUV444 and RGB, the filtering results are different. The inten
 ### Usage
 
 ```python
-retinex.MSRCP(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls, bool fulld=fulls, float chroma_protect=1.2)
+retinex.MSRCP(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls, bool fulld=fulls, float chroma_protect=1.2, int opt=-1)
 ```
 
 - input:<br />
@@ -80,6 +80,10 @@ retinex.MSRCP(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, floa
     The base of log function to attenuate chroma adjustment. It could avoid extreme chroma amplifying, while the saturation of the result is changed.<br />
     Available range is [1, +inf), 1 means no attenuation.<br />
     It is only available for YUV input.
+
+- opt: (Default: -1)<br />
+    Instruction set of the Gaussian filters: -1 picks the best one the CPU supports, 0 plain C++, 1 SSE2, 2 AVX2, 3 NEON (ARM64).<br />
+    All of them give identical output; an instruction set the CPU or build lacks is an error.
 
 ### Example
 
@@ -120,7 +124,7 @@ This function only accept 8-16bit integer RGB input.
 ### Usage
 
 ```python
-retinex.MSRCR(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls=True, bool fulld=fulls, float restore=125)
+retinex.MSRCR(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, float upper_thr=0.001, bool fulls=True, bool fulld=fulls, float restore=125, int opt=-1)
 ```
 
 - input:<br />
@@ -144,6 +148,9 @@ retinex.MSRCR(clip input, float[] sigma=[25,80,250], float lower_thr=0.001, floa
 - restore: (Default: 125)<br />
     The strength of the nonlinearity for color restoration function, larger value result in stronger restoration, available range is [0, +inf).<br />
     It is a multiplier in a log function, so try to adjust it in a large scale (e.g. multiply it by a power of 10) if you want to see any difference.
+
+- opt: (Default: -1)<br />
+    The same as MSRCP.
 
 ### Example
 
@@ -175,11 +182,15 @@ i = core.retinex.MSRCR(i)
 
 ## Compilation
 
-Requires the VapourSynth API 4 headers (`VapourSynth4.h`, `VSHelper4.h`).
+Uses the VapourSynth API 4 headers found by pkg-config, else the copy in `include/vapoursynth`.
 
 ```
 meson setup build
 ninja -C build
+meson test -C build
 ```
 
-For Visual Studio, open `msvc/Retinex.sln`. If the headers are not in `C:\Program Files\VapourSynth\sdk\include\vapoursynth`, set the `VapourSynthIncludeDir` property, e.g. `msbuild msvc\Retinex.vcxproj /p:Configuration=Release /p:Platform=x64 /p:VapourSynthIncludeDir=<path>`.
+`meson test` checks every SIMD kernel bit-exactly against the C++ code; `build/kernel_test --bench` also times them.
+On Windows, `build.bat` builds with clang-cl if available (faster code), else MSVC.
+
+For Visual Studio, open `msvc/Retinex.sln`. To use other headers than the bundled ones, set the `VapourSynthIncludeDir` property, e.g. `msbuild msvc\Retinex.vcxproj /p:Configuration=Release /p:Platform=x64 /p:VapourSynthIncludeDir=<path>`.

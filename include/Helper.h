@@ -27,6 +27,8 @@
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <utility>
 #include <VapourSynth4.h>
 #include <VSHelper4.h>
 
@@ -34,7 +36,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-typedef double FLType;
+#include "Kernels.h"
 
 
 const FLType FLType_MAX = sizeof(FLType) < 8 ? FLT_MAX : DBL_MAX;
@@ -88,6 +90,50 @@ inline void vs_aligned_free(void * ptr)
 {
     vsh::vsh_aligned_free(ptr);
 }
+
+
+// Keeps floating point planes for reuse by later frames, so they are not allocated and faulted in again per frame.
+class PlanePool
+{
+private:
+    std::mutex mutex;
+    std::vector<std::pair<FLType *, size_t>> buffers;
+
+public:
+    PlanePool() {}
+    PlanePool(const PlanePool &) = delete;
+    PlanePool &operator=(const PlanePool &) = delete;
+
+    ~PlanePool()
+    {
+        for (auto &b : buffers)
+            vs_aligned_free(b.first);
+    }
+
+    FLType *get(size_t count)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (size_t i = 0; i < buffers.size(); i++)
+            {
+                if (buffers[i].second == count)
+                {
+                    FLType *p = buffers[i].first;
+                    buffers[i] = buffers.back();
+                    buffers.pop_back();
+                    return p;
+                }
+            }
+        }
+        return vs_aligned_malloc<FLType>(sizeof(FLType) * count, Alignment);
+    }
+
+    void put(FLType *p, size_t count)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        buffers.emplace_back(p, count);
+    }
+};
 
 
 template < typename T >

@@ -25,14 +25,49 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 
-int MSRProcess::MSRKernel(FLType *odata, const FLType *idata) const
+int MSRProcess::MSRKernel(FLType *odata, const FLType *idata, FLType *minmax) const
 {
     int i, j, upper;
 
     //FLType FloorFL = 0;
     //FLType CeilFL = 1;
 
-    FLType *gauss = vs_aligned_malloc<FLType>(sizeof(FLType)*pcount, Alignment);
+    size_t s, scount = d.sigma.size();
+    bool all_positive = true;
+    for (s = 0; s < scount; s++)
+        all_positive = all_positive && d.sigma[s] > 0;
+
+    if (all_positive)
+    {
+        // All scales at once: each source row and each column strip is read from memory once for all scales.
+        std::vector<FLType *> gauss(scount);
+        std::vector<FLType> coef(4 * scount);
+        for (s = 0; s < scount; s++)
+        {
+            gauss[s] = d.pool.get(pcount);
+            Recursive_Gaussian_Parameters(d.sigma[s], coef[4 * s], coef[4 * s + 1], coef[4 * s + 2], coef[4 * s + 3]);
+        }
+        const size_t strip_count = static_cast<size_t>(height) * retinex::kStripWidth;
+        FLType *strip = d.pool.get(strip_count);
+        const int n = static_cast<int>(scount);
+
+        d.kernels->horizontal_multi(gauss.data(), idata, n, coef.data(), height, width, stride);
+        FLType mm[2] = { FLType_MAX, -FLType_MAX };
+        d.kernels->msr(odata, gauss.data(), idata, strip, n, coef.data(), height, width, stride, mm);
+        if (minmax)
+        {
+            minmax[0] = mm[0];
+            minmax[1] = mm[1];
+        }
+
+        d.pool.put(strip, strip_count);
+        for (s = 0; s < scount; s++)
+            d.pool.put(gauss[s], pcount);
+        return 0;
+    }
+
+    FLType *gauss = d.pool.get(pcount);
+    FLType B, B1, B2, B3;
 
     for (j = 0; j < height; j++)
     {
@@ -41,23 +76,14 @@ int MSRProcess::MSRKernel(FLType *odata, const FLType *idata) const
             odata[i] = 1;
     }
 
-    size_t s, scount = d.sigma.size();
-    FLType B, B1, B2, B3;
-
     for (s = 0; s < scount; s++)
     {
         if (d.sigma[s] > 0)
         {
             Recursive_Gaussian_Parameters(d.sigma[s], B, B1, B2, B3);
-            Recursive_Gaussian2D_Horizontal(gauss, idata, height, width, stride, B, B1, B2, B3);
-            Recursive_Gaussian2D_Vertical(gauss, gauss, height, width, stride, B, B1, B2, B3);
-
-            for (j = 0; j < height; j++)
-            {
-                i = stride * j;
-                for (upper = i + width; i < upper; i++)
-                    odata[i] *= gauss[i] <= 0 ? 1 : idata[i] / gauss[i] + 1;
-            }
+            d.kernels->horizontal(gauss, idata, height, width, stride, B, B1, B2, B3);
+            d.kernels->vertical(gauss, gauss, height, width, stride, B, B1, B2, B3);
+            d.kernels->combine(odata, gauss, idata, height, width, stride);
         }
         else
         {
@@ -77,40 +103,48 @@ int MSRProcess::MSRKernel(FLType *odata, const FLType *idata) const
             odata[i] = log(odata[i]) / static_cast<FLType>(scount);
     }
 
-    vs_aligned_free(gauss);
+    if (minmax)
+    {
+        minmax[0] = FLType_MAX;
+        minmax[1] = -FLType_MAX;
+        for (j = 0; j < height; j++)
+        {
+            i = stride * j;
+            for (upper = i + width; i < upper; i++)
+            {
+                minmax[0] = Min(minmax[0], odata[i]);
+                minmax[1] = Max(minmax[1], odata[i]);
+            }
+        }
+    }
+
+    d.pool.put(gauss, pcount);
 
     return 0;
 }
 
 
-int MSRProcess::SimplestColorBalance(FLType *odata, const FLType *idata) const
+// Finds the map from [min, max] of odata, narrowed by the lower_thr/upper_thr tails of its histogram, to [Floor, Ceil];
+// round adds 0.5 to the offset for the conversion to integers. Returns false (cb.copy) if odata is flat.
+bool MSRProcess::ColorBalanceParams(const FLType *odata, FLType min, FLType max, FLType Floor, FLType Ceil, bool round, ColorBalance &cb) const
 {
     int i, j, upper;
-
     FLType offset, gain;
-    FLType min = FLType_MAX;
-    FLType max = -FLType_MAX;
-
-    FLType FloorFL = 0;
-    FLType CeilFL = 1;
-
-    for (j = 0; j < height; j++)
-    {
-        i = stride * j;
-        for (upper = i + width; i < upper; i++)
-        {
-            min = Min(min, odata[i]);
-            max = Max(max, odata[i]);
-        }
-    }
 
     if (max <= min)
     {
-        memcpy(odata, idata, sizeof(FLType)*pcount);
-        return 1;
+        // Identity map: callers may apply it to the source
+        cb.copy = true;
+        cb.gain = 1;
+        cb.offset = 0;
+        cb.Floor = -FLType_MAX;
+        cb.Ceil = FLType_MAX;
+        return false;
     }
 
-    if (d.lower_thr > 0 || d.upper_thr > 0)
+    const bool thr = d.lower_thr > 0 || d.upper_thr > 0;
+
+    if (thr)
     {
         int h, HistBins = d.HistBins;
         int Count, MaxCount;
@@ -158,29 +192,15 @@ int MSRProcess::SimplestColorBalance(FLType *odata, const FLType *idata) const
         vs_aligned_free(Histogram);
     }
 
-    gain = (CeilFL - FloorFL) / (max - min);
-    offset = -min * gain + FloorFL;
+    cb.copy = false;
+    cb.Floor = thr ? Floor : -FLType_MAX;
+    cb.Ceil = thr ? Ceil : FLType_MAX;
+    cb.gain = (Ceil - Floor) / (max - min);
+    cb.offset = -min * cb.gain + Floor;
+    if (round)
+        cb.offset = cb.offset + FLType(0.5);
 
-    if (d.lower_thr > 0 || d.upper_thr > 0)
-    {
-        for (j = 0; j < height; j++)
-        {
-            i = stride * j;
-            for (upper = i + width; i < upper; i++)
-                odata[i] = Clip(odata[i] * gain + offset, FloorFL, CeilFL);
-        }
-    }
-    else
-    {
-        for (j = 0; j < height; j++)
-        {
-            i = stride * j;
-            for (upper = i + width; i < upper; i++)
-                odata[i] = odata[i] * gain + offset;
-        }
-    }
-
-    return 0;
+    return true;
 }
 
 

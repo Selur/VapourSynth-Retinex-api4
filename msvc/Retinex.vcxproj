@@ -144,8 +144,16 @@
     <ClInclude Include="..\include\MSRCP.h" />
     <ClInclude Include="..\include\Helper.h" />
     <ClInclude Include="..\include\MSRCR.h" />
+    <ClInclude Include="..\include\Kernels.h" />
+    <ClInclude Include="..\source\kernels_impl.hpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\source\cpu.cpp" />
+    <ClCompile Include="..\source\kernels_c.cpp" />
+    <ClCompile Include="..\source\kernels_sse2.cpp" />
+    <ClCompile Include="..\source\kernels_avx2.cpp">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
     <ClCompile Include="..\source\Gaussian.cpp" />
     <ClCompile Include="..\source\MSR.cpp" />
     <ClCompile Include="..\source\MSRCP.cpp" />
